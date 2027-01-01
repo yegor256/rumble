@@ -6,6 +6,7 @@
 require 'os'
 require 'qbash'
 require 'random-port'
+require 'securerandom'
 require 'shellwords'
 require 'slop'
 require 'tmpdir'
@@ -54,27 +55,26 @@ class TestRumble < Minitest::Test
   def test_with_mailhog
     skip('Works only on Ubuntu') if OS.mac? || OS.windows?
     Dir.mktmpdir do |home|
-      flag = File.join(home, 'sent.txt')
       letter = File.join(home, 'letter.liquid')
       File.write(letter, 'Hi!')
       host = 'localhost'
       RandomPort::Pool::SINGLETON.acquire(2) do |smtp, http|
-        daemon("#{docker} run --rm -p #{smtp}:1025 -p #{http}:8025 mailhog/mailhog", flag)
-        wait_for(host, http)
-        qbash(
-          [
-            Shellwords.escape(File.join(__dir__, '../bin/rumble')),
-            '--method=smtp',
-            '--port', smtp,
-            '--host', host,
-            '--user=foo', '--password=foo',
-            '--subject', 'testing',
-            '--test', 'to@example.com',
-            '--from', Shellwords.escape('tester <from@example.com>'),
-            '--letter', Shellwords.escape(letter)
-          ]
-        )
-        FileUtils.touch(flag)
+        daemon("-p #{smtp}:1025 -p #{http}:8025 mailhog/mailhog") do
+          wait_for(host, http)
+          qbash(
+            [
+              Shellwords.escape(File.join(__dir__, '../bin/rumble')),
+              '--method=smtp',
+              '--port', smtp,
+              '--host', host,
+              '--user=foo', '--password=foo',
+              '--subject', 'testing',
+              '--test', 'to@example.com',
+              '--from', Shellwords.escape('tester <from@example.com>'),
+              '--letter', Shellwords.escape(letter)
+            ]
+          )
+        end
       end
     end
   end
@@ -82,7 +82,6 @@ class TestRumble < Minitest::Test
   def test_with_mailhog_with_tls
     skip('Works only on Ubuntu') if OS.mac? || OS.windows?
     Dir.mktmpdir do |home|
-      flag = File.join(home, 'sent.txt')
       letter = File.join(home, 'letter.liquid')
       File.write(letter, 'Hi!')
       host = 'localhost'
@@ -102,7 +101,6 @@ class TestRumble < Minitest::Test
       RandomPort::Pool::SINGLETON.acquire(2) do |smtp, http|
         daemon(
           [
-            "#{docker} run --rm",
             "-p #{smtp}:1025",
             "-p #{http}:8025",
             "-v #{Shellwords.escape(certs)}:/etc/certs",
@@ -112,25 +110,24 @@ class TestRumble < Minitest::Test
             '-e MH_TLS_CERT_FILE=/etc/certs/cert.pem',
             '-e MH_TLS_PRIV_KEY=/etc/certs/key.pem',
             'mailhog/mailhog'
-          ],
-          flag
-        )
-        wait_for(host, http)
-        qbash(
-          [
-            Shellwords.escape(File.join(__dir__, '../bin/rumble')),
-            '--method=smtp',
-            '--port', smtp,
-            '--host', host,
-            '--tls',
-            '--user=foo', '--password=foo',
-            '--subject', 'testing',
-            '--test', 'to@example.com',
-            '--from', Shellwords.escape('tester <from@example.com>'),
-            '--letter', Shellwords.escape(letter)
           ]
-        )
-        FileUtils.touch(flag)
+        ) do
+          wait_for(host, http)
+          qbash(
+            [
+              Shellwords.escape(File.join(__dir__, '../bin/rumble')),
+              '--method=smtp',
+              '--port', smtp,
+              '--host', host,
+              '--tls',
+              '--user=foo', '--password=foo',
+              '--subject', 'testing',
+              '--test', 'to@example.com',
+              '--from', Shellwords.escape('tester <from@example.com>'),
+              '--letter', Shellwords.escape(letter)
+            ]
+          )
+        end
       end
     end
   end
@@ -158,14 +155,13 @@ class TestRumble < Minitest::Test
     end
   end
 
-  def daemon(cmd, flag)
-    Thread.new do
-      qbash(cmd, stdout: $stdout) do |pid|
-        loop do
-          break if File.exist?(flag)
-        end
-        Process.kill('KILL', pid)
-      end
+  def daemon(args)
+    name = "rumble-mailhog-#{SecureRandom.hex(8)}"
+    qbash(["#{docker} run --rm --detach --name #{name}", args], stdout: $stdout)
+    begin
+      yield
+    ensure
+      qbash("#{docker} rm --force #{name}", stdout: $stdout)
     end
   end
 end
